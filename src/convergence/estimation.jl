@@ -10,11 +10,16 @@ norm), vector arguments follow the IACA path (moving-average norm).
 
   - `tol::F`: Relative tolerance threshold
 """
-mutable struct FNormEstimator{F} <: ConvCrit
+# Supertypes of FNormEstimator and GeoFNormEstimator, which differ only in how the
+# reference norm `normUV` is accumulated; the stopping decisions are shared.
+abstract type AbstractFNormEstimator <: ConvCrit end
+abstract type AbstractFNormEstimatorFunctor <: ConvCritFunctor end
+
+mutable struct FNormEstimator{F} <: AbstractFNormEstimator
     tol::F
 end
 
-mutable struct FNormEstimatorFunctor{F} <: ConvCritFunctor
+mutable struct FNormEstimatorFunctor{F} <: AbstractFNormEstimatorFunctor
     normUV::F
     tol::F
 end
@@ -40,13 +45,20 @@ function normF!(
     return nothing
 end
 
-function (convcrit::FNormEstimatorFunctor{F})(
+# IACA passes the global index of the sample, which only weighted estimators use.
+function normF!(
+    convcrit::FNormEstimatorFunctor, rcbuffer::AbstractVector, npivot::Int, _::Integer
+)
+    return normF!(convcrit, rcbuffer, npivot)
+end
+
+function (convcrit::AbstractFNormEstimatorFunctor)(
     rowbuffer::AbstractMatrix{K},
     colbuffer::AbstractMatrix{K},
     npivot::Int,
     maxrows::Int,
     maxcolumns::Int,
-) where {F<:Real,K}
+) where {K}
     @views rnorm = norm(rowbuffer[npivot, 1:maxcolumns])
     @views cnorm = norm(colbuffer[1:maxrows, npivot])
     # The row is scaled by the pivot, so only the update norm `rnorm * cnorm`
@@ -58,10 +70,26 @@ function (convcrit::FNormEstimatorFunctor{F})(
     return npivot, rnorm * cnorm > convcrit.tol * convcrit.normUV
 end
 
-function (convcrit::FNormEstimatorFunctor{F})(
+function (convcrit::AbstractFNormEstimatorFunctor)(
     rcbuffer::AbstractVector{K}, npivot::Int
-) where {F<:Real,K}
+) where {K}
     rcnorm = norm(rcbuffer)
     (rcnorm <= _zeroresidualtol(convcrit, K)) && (return npivot - 1, false)
     return npivot, rcnorm > convcrit.tol * convcrit.normUV
+end
+
+# Fully pivoted ACA: reference norm of the block before it is overwritten.
+function normF!(convcrit::FNormEstimatorFunctor, A::AbstractMatrix)
+    convcrit.normUV = sqrt(sum(abs2, A))
+    return nothing
+end
+
+# Fully pivoted ACA: `norm²` is the squared norm of the residual block A[k+1:m, k+1:n]
+# after pivot `npivot`; with `sampled`, rescaled for the `n` sampled columns.
+function (convcrit::AbstractFNormEstimatorFunctor)(
+    A::AbstractMatrix{K}, norm²::Real, npivot::Int, ::Int, ::Int; sampled::Bool=false
+) where {K}
+    n = size(A, 2)
+    correction² = sampled ? real(K)(n) / real(K)(n - npivot) : one(real(K))
+    return npivot, !(norm² * correction² <= convcrit.tol^2 * convcrit.normUV^2)
 end

@@ -40,6 +40,11 @@ function AdaptiveCrossApproximation.rwgorientations(rwg::BEAST.Space)
 
     @inbounds for i in eachindex(rwg.fns)
         fn = rwg.fns[i]
+        1 <= length(fn) <= 2 || throw(
+            ArgumentError(
+                "rwgorientations requires one- or two-triangle RWGs; multi-triangle functions such as BC need support-aware orientation extraction.",
+            ),
+        )
         sh = fn[1]
 
         cell = meshcells[sh.cellid]
@@ -63,13 +68,13 @@ function AdaptiveCrossApproximation.rwgorientations(rwg::BEAST.Space)
 end
 
 """
-    EFIEDirectionalFilter(candidatespace, candidatetree)
+    AdaptiveEFIEFilter(candidatespace, candidatetree)
 
-Build an [`EFIEDirectionalFilter`](@ref) from a Raviart–Thomas candidate space and
+Build an [`AdaptiveEFIEFilter`](@ref) from a Raviart–Thomas candidate space and
 its tree. Computes the candidate edge/normal groups and the per-node dominant
 normal-direction sets used by the filter.
 """
-function AdaptiveCrossApproximation.EFIEDirectionalFilter(
+function AdaptiveCrossApproximation.AdaptiveEFIEFilter(
     candidatespace::BEAST.Space, candidatetree
 )
     candidateedges, candidatenormals = AdaptiveCrossApproximation.rwgorientations(
@@ -81,7 +86,47 @@ function AdaptiveCrossApproximation.EFIEDirectionalFilter(
     nodedirectionids, basisdirections, _ = AdaptiveCrossApproximation.node_normal_orientation_sets(
         candidatenormals, candidatetree
     )
-    return AdaptiveCrossApproximation.EFIEDirectionalFilter(
+    return AdaptiveCrossApproximation.AdaptiveEFIEFilter(
         edgeids, basisdirections, nodedirectionids
     )
+end
+
+# BC functions are RT expansions on the refined mesh. Use their complete
+# support and integrated RT current for an orientation proxy, rather than
+# interpreting their first two shapes as an RWG edge.
+function _batchedorientations(space::BEAST.Space)
+    all(fn -> 1 <= length(fn) <= 2, space.fns) &&
+        return AdaptiveCrossApproximation.rwgorientations(space)
+    space isa BEAST.RTBasis || throw(
+        ArgumentError(
+            "Multi-triangle orientation extraction currently requires an RT/BC basis."
+        ),
+    )
+    verts = vertices(space.geo)
+    triangles = collect(cells(space.geo))
+    edges, normals = similar(space.pos), similar(space.pos)
+    for (i, fn) in enumerate(space.fns)
+        moment, normal = zero(eltype(space.pos)), zero(eltype(space.pos))
+        coherent = true
+        for sh in fn
+            iszero(sh.coeff) && continue
+            cell = triangles[sh.cellid]
+            raw = _cellnormal(verts, cell)
+            area2 = norm(raw)
+            iszero(area2) && continue
+            unit = raw / area2
+            if !iszero(norm(normal))
+                coherent &= abs(dot(_unit(normal), unit)) >= 0.9
+                dot(normal, unit) < 0 && (unit = -unit)
+            end
+            normal += area2 * unit
+            centroid = (verts[cell[1]] + verts[cell[2]] + verts[cell[3]]) / 3
+            moment += real(sh.coeff) * (centroid - verts[cell[sh.refid]]) / 2
+        end
+        normals[i] =
+            coherent && !iszero(norm(normal)) ? _clean(_unit(normal)) : zero(normal)
+        proxy = iszero(norm(normals[i])) ? moment : cross(normals[i], moment)
+        edges[i] = iszero(norm(proxy)) ? zero(proxy) : _canonicalsign(_unit(proxy))
+    end
+    return edges, normals
 end

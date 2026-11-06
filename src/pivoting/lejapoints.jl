@@ -79,7 +79,10 @@ function leja2!(pivstrat::GeoPivStratFunctor, nextidx::Int, nactive::Int=length(
     return nothing
 end
 
-function (pivstrat::Leja2Functor{D,F})(::AbstractArray) where {D,F}
+(pivstrat::Leja2Functor)(::AbstractArray) = _nextgeometric!(pivstrat)
+
+# Local index of the next pivot; the residual does not enter.
+function _nextgeometric!(pivstrat::Leja2Functor{D,F}) where {D,F}
     nactive = pivstrat.nactive
     nextidx = argmax(view(pivstrat.h, 1:nactive))
     if all(iszero, view(pivstrat.h, 1:nactive))

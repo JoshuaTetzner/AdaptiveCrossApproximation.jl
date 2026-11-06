@@ -59,7 +59,26 @@ function (pivstrat::Union{Leja2Functor{D,F},FillDistanceFunctor{D,F}})() where {
     return 1
 end
 
-function (pivstrat::FillDistanceFunctor{D,F})(::AbstractArray) where {D,F}
+(pivstrat::FillDistanceFunctor)(::AbstractArray) = _nextgeometric!(pivstrat)
+
+# IACA: the reference side is not used; the functors return global indices.
+_buildpivstrat(strat::Union{Leja2,FillDistance}, _, idcs, _) = strat(idcs)
+
+function reset!(
+    pivstrat::Union{Leja2Functor,FillDistanceFunctor},
+    ::AbstractVector{<:Integer},
+    idcs::AbstractVector{<:Integer},
+)
+    return reset!(pivstrat, idcs)
+end
+
+function (pivstrat::Union{Leja2Functor,FillDistanceFunctor})(npivot::Int)
+    nextidx = npivot == 1 ? pivstrat() : _nextgeometric!(pivstrat)
+    return pivstrat.idcs[nextidx]
+end
+
+# Local index of the next pivot; the residual does not enter.
+function _nextgeometric!(pivstrat::FillDistanceFunctor{D,F}) where {D,F}
     nactive = pivstrat.nactive
     pos = pivstrat.pivoting.pos
     all(iszero, view(pivstrat.h, 1:nactive)) && (return pivstrat())

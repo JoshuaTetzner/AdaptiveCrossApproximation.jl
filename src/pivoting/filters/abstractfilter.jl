@@ -18,7 +18,8 @@ Currently consumed only by [`TreeMimicryPivoting`](@ref); the interface hooks ar
 written against the abstract [`PivStratFunctor`](@ref) so they can later be
 generalized to other strategies.
 
-See also [`NoFilter`](@ref), [`EFIEDirectionalFilter`](@ref).
+See also [`NoFilter`](@ref), [`AdaptiveEFIEFilter`](@ref), [`EFIEFilter`](@ref),
+[`MFIEFilter`](@ref).
 """
 abstract type PivotingFilter end
 
@@ -52,10 +53,19 @@ struct NoFilterState <: PivotingFilterState end
 
 # --- PivotingFilter interface (identity defaults) --------------------------
 # Concrete filters override the subset of hooks they need.
+# Preparation runs once per strategy; the returned metadata is shared read-only
+# by its per-factorization states. Edge keys (positive integers) drive the leaf
+# edge balancing; filters without them select by geometry alone.
+@inline _prepare_filter(filter::PivotingFilter, tree) = filter
 @inline _reset_filterstate!(::PivotingFilterState) = nothing
+@inline _reset_filterstate!(fs::PivotingFilterState, functor, refidcs) =
+    _reset_filterstate!(fs)
+@inline _exhausted_pivot(::PivotingFilterState) =
+    throw(ArgumentError("No unused tree mimicry pivot candidate found."))
 @inline _accepts_node(::PivotingFilterState, ::PivStratFunctor, ::Int, ::Int32) = true
 @inline _accepts_index(::PivotingFilterState, ::PivStratFunctor, ::Int, ::Int32) = true
-@inline _edge_count(::PivotingFilterState, ::PivStratFunctor, ::Int, ::Int) = 0
+@inline _has_edge_keys(::PivotingFilterState) = false
+@inline _edge_key(::PivotingFilterState, ::Int) = 0
 @inline _reset_phase!(::PivotingFilterState, ::Int32) = nothing
 @inline _initial_direction(::PivotingFilterState, ::PivStratFunctor, ::Int) = _nodirection()
 @inline _advance_direction(::PivotingFilterState, ::PivStratFunctor, ::Int, ::Int32) =

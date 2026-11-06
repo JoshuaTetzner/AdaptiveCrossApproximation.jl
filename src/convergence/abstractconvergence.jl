@@ -52,6 +52,23 @@ function reset!(convcrit::ConvCritFunctor, args...)
     return reset!(convcrit)
 end
 
+# A criterion implements the call and `normF!` for the algorithms it supports: ACA
+# passes the factor buffers, IACA a sample, FullPivotingACA the residual block.
+function (convcrit::ConvCritFunctor)(args...; kwargs...)
+    return throw(
+        ArgumentError("$(typeof(convcrit)) is not implemented for arguments $(typeof(args)).")
+    )
+end
+
+function normF!(convcrit::ConvCritFunctor, args...)
+    return throw(
+        ArgumentError(
+            "normF! is not implemented for $(typeof(convcrit)) and arguments " *
+            "$(typeof(args)).",
+        ),
+    )
+end
+
 function normF!(
     convcrit::ConvCritFunctor,
     rowbuffer::AbstractMatrix{K},

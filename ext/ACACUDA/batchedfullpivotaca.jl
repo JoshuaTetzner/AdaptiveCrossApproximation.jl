@@ -2,7 +2,7 @@ const _ACA_MAXROWS = 1024
 const _ACA_NT = 256   # threads per block; MUST be a power of two and match the launch
 
 # GPU dispatch of the fully-pivoted ACA callable: forwards to batched_fullpivot_aca!.
-function (aca::AdaptiveCrossApproximation.ACA{RP,CP,C})(
+function (aca::AdaptiveCrossApproximation.FullPivotingACA{P,C})(
     buffer::CUDA.AnyCuMatrix{T},
     rowoffsets::AbstractVector{Int},
     ncols::AbstractVector{Int},
@@ -10,8 +10,7 @@ function (aca::AdaptiveCrossApproximation.ACA{RP,CP,C})(
     sampled::Bool=false,
 ) where {
     T,
-    RP<:AdaptiveCrossApproximation.FullPivoting,
-    CP<:AdaptiveCrossApproximation.FullPivoting,
+    P<:AdaptiveCrossApproximation.FullPivoting,
     C<:AdaptiveCrossApproximation.FNormEstimator,
 }
     return batched_fullpivot_aca!(
@@ -31,8 +30,8 @@ Batched fully-pivoted ACA over a flat, column-padded buffer holding multiple blo
 as contiguous row-slices — one CUDA thread-block per matrix block, all launched
 together.
 
-Reproduces the plain `ACA{FullPivoting,FullPivoting,FNormEstimator}` callable's
-single-block CPU method (`src/fullpivotedaca.jl`) bit-for-bit, including its
+Reproduces the plain `FullPivotingACA{FullPivoting,FNormEstimator}` callable's
+single-block CPU method (`src/fullpivotingaca.jl`) bit-for-bit, including its
 deterministic tie-break: among trailing-submatrix entries of equal magnitude, the
 smallest column-major linear index wins.
 
@@ -97,7 +96,7 @@ function batched_fullpivot_aca!(
 end
 
 # One thread-block per matrix block `bi = blockIdx().x`, threads cooperating over
-# that block's (m × n) submatrix. Tie-break MUST match `fullpivotedaca.jl`'s CPU
+# that block's (m × n) submatrix. Tie-break MUST match `fullpivotingaca.jl`'s CPU
 # loop (`for j in k:n, i in k:m` with strict `>`): among trailing-submatrix entries
 # of equal magnitude, the smallest column-major linear index wins.
 function _fullpivot_aca_block_kernel!(
@@ -125,6 +124,9 @@ function _fullpivot_aca_block_kernel!(
         colpivots[j, bi] = j
     end
 
+    # TODO(GPU): evaluate the d^3 reference-norm correction of
+    # GeoFNormEstimator: check stopping-rank accuracy and the
+    # cost of weighted reductions/metadata transfers before adding it here.
     local_s = zero(R)
     total = m * n
     for p in (tid - Int32(1)):nt:(total - Int32(1))
@@ -253,13 +255,13 @@ end
     batched_fullpivot_aca_reference!(aca, buffer, rowoffsets, ncols, maxrank; sampled=false) -> ranks, rowpivots, colpivots
 
 Host CPU reference over the same flat layout as [`batched_fullpivot_aca!`](@ref):
-runs the single-block fully-pivoted ACA method (`src/fullpivotedaca.jl`) on each
+runs the single-block fully-pivoted ACA method (`src/fullpivotingaca.jl`) on each
 block's row-slice view, so its output is the ground truth the GPU kernel is checked
 against (bit-for-bit pivots/ranks). Overwrites `buffer` in place, exactly like the
 GPU path, so callers pass a working copy.
 """
 function batched_fullpivot_aca_reference!(
-    aca::AdaptiveCrossApproximation.ACA{RP,CP,C},
+    aca::AdaptiveCrossApproximation.FullPivotingACA{P,C},
     buffer::AbstractMatrix{T},
     rowoffsets::AbstractVector{<:Integer},
     ncols::AbstractVector{<:Integer},
@@ -267,8 +269,7 @@ function batched_fullpivot_aca_reference!(
     sampled::Bool=false,
 ) where {
     T,
-    RP<:AdaptiveCrossApproximation.FullPivoting,
-    CP<:AdaptiveCrossApproximation.FullPivoting,
+    P<:AdaptiveCrossApproximation.FullPivoting,
     C<:AdaptiveCrossApproximation.FNormEstimator,
 }
     nblocks = length(ncols)

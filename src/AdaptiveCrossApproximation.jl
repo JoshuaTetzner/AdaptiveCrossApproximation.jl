@@ -8,6 +8,7 @@ boundary integral operators and other kernel-based matrices. Key features:
 
   - **ACA**: Standard adaptive cross approximation selecting pivots by alternating rows/columns
   - **IACA**: Incomplete variant for geometric pivoting in hierarchical matrix construction
+  - **FullPivotingACA**: Fully pivoted variant for complete dense blocks
   - **HMatrix**: Hierarchical matrix representation combining dense near-field and low-rank far-field blocks
   - **Pivoting strategies**: Maximum value, geometric (Leja, Fill Distance, Mimicry), random sampling
   - **Convergence criteria**: Frobenius norm estimation, random sampling, extrapolation, combined criteria
@@ -20,6 +21,7 @@ boundary integral operators and other kernel-based matrices. Key features:
   - [`ACA`](@ref): Standard row-first variant
   - [`ACAᵀ`](@ref): Column-first variant (dual of `ACA`)
   - [`IACA`](@ref): Incomplete variant for geometric pivoting and hierarchical matrices
+  - [`FullPivotingACA`](@ref): Fully pivoted variant for complete dense blocks
   - [`aca`](@ref): Convenience function for matrix compression
 
 **Hierarchical matrices:**
@@ -39,9 +41,13 @@ boundary integral operators and other kernel-based matrices. Key features:
 **Convergence criteria:**
 
   - [`FNormEstimator`](@ref): Frobenius norm-based stopping (ACA and IACA paths)
+  - [`GeoFNormEstimator`](@ref): Distance-weighted reference norm for geometrically
+    sampled columns (ACA, fully pivoted ACA, IACA via the extrapolators)
   - [`FNormExtrapolator`](@ref): Extrapolation-enhanced convergence detection
   - [`PhaseExtrapolator`](@ref): Multi-phase extrapolation for geometric pivoting
   - [`RandomSampling`](@ref): Random sampling-based convergence
+  - [`LeaveOneOutEstimator`](@ref): Leave-one-out check on top of an estimator (fully
+    pivoted ACA)
 
 **Kernel matrices:**
 
@@ -97,12 +103,15 @@ include("pivoting/treemimicrypivoting.jl")
 include("pivoting/filters/orientations.jl")
 
 include("convergence/estimation.jl")
+include("convergence/geoestimation.jl")
 include("convergence/extrapolation.jl")
 include("convergence/phaseextrapolation.jl")
 include("convergence/randomsampling.jl")
 include("convergence/combinedconvcrit.jl")
+include("convergence/leaveoneout.jl")
 
 include("pivoting/filters/efiedirectional.jl")
+include("pivoting/filters/groupfilter.jl")
 
 include("pivoting/combinedpivstrat.jl")
 include("pivoting/randomsampling.jl")
@@ -128,7 +137,7 @@ nextrc!(buf, A::AbstractArray, i, j::Integer) = (buf .= view(A, i, j:j))
 nextrc!(buf, A::AbstractArray, i::Integer, j::Integer) = (buf .= view(A, i:i, j:j))
 
 include("aca.jl")
-include("fullpivotedaca.jl")
+include("fullpivotingaca.jl")
 include("acaT.jl")
 include("iaca.jl")
 
@@ -303,10 +312,13 @@ export ACA
 export aca
 export ACAᵀ
 export IACA
-export FNormEstimator, FNormExtrapolator, PhaseExtrapolator
+export FullPivotingACA
+export FNormEstimator, GeoFNormEstimator
+export FNormExtrapolator, PhaseExtrapolator, LeaveOneOutEstimator
 export MaximumValue, FullPivoting, Leja2, FillDistance
 export MimicryPivoting, TreeMimicryPivoting
-export PivotingFilter, NoFilter, EFIEDirectionalFilter
+export PivotingFilter, NoFilter, AdaptiveEFIEFilter, EFIEFilter, MFIEFilter
+Base.@deprecate_binding EFIEDirectionalFilter AdaptiveEFIEFilter
 export reset!
 export AbstractKernelMatrix
 export assemble_blocks

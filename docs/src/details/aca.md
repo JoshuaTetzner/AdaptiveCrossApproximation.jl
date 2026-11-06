@@ -87,8 +87,9 @@ The ideal algebraic choice is the largest entry of the complete residual:
 where $I_{k-1}=\{i_1,\ldots,i_{k-1}\}$ and
 $J_{k-1}=\{j_1,\ldots,j_{k-1}\}$. This gives a strong pivot but requires access
 to all remaining residual entries. It therefore loses the main advantage of ACA
-when matrix entries are expensive to evaluate. [`FullPivoting`](@ref) implements
-this reference strategy for an already assembled dense matrix.
+when matrix entries are expensive to evaluate. [`FullPivotingACA`](@ref) with
+[`FullPivoting`](@ref) implements this reference strategy for an already assembled
+dense matrix.
 
 ### Partial Pivoting
 

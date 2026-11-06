@@ -28,8 +28,9 @@ struct IACA{RowPivType,ColPivType,ConvCritType}
     end
 end
 
-@inline _iaca_normF!(convcrit::ConvCritFunctor, rcbuffer, npivot) =
-    normF!(convcrit.estimator, rcbuffer, npivot)
+# `idx` is the global index of the sample, for distance-weighted estimators.
+@inline _iaca_normF!(convcrit::ConvCritFunctor, rcbuffer, npivot, idx) =
+    normF!(convcrit.estimator, rcbuffer, npivot, idx)
 
 """
     IACA(tpos, spos)
@@ -58,21 +59,32 @@ function IACA(tpos::Vector{SVector{D,F}}, spos::Vector{SVector{D,F}}) where {D,F
     )
 end
 
+# IACA pairs a geometric strategy on one side with MaximumValue on the other.
+function (iaca::IACA)(::AbstractVector{Int}, ::AbstractVector{Int}, ::Int)
+    return throw(
+        ArgumentError(
+            "IACA is not implemented for the pivoting $(typeof(iaca.rowpivoting)) / " *
+            "$(typeof(iaca.columnpivoting)).",
+        ),
+    )
+end
+
 function (iaca::IACA{RowPivType,ColPivType,ConvCritType})(
     rowidcs::AbstractVector{Int}, colidcs::AbstractVector{Int}, maxrank::Int
 ) where {RowPivType<:GeoPivStrat,ColPivType<:MaximumValue,ConvCritType<:ConvCrit}
     rowpivstrat = _buildpivstrat(iaca.rowpivoting, colidcs, rowidcs, maxrank)
-    return IACA(rowpivstrat, iaca.columnpivoting(colidcs), iaca.convergence(maxrank))
+    convcrit = _buildconvcrit(iaca.convergence, nothing, colidcs, rowidcs, maxrank)
+    return IACA(rowpivstrat, iaca.columnpivoting(colidcs), convcrit)
 end
 
 function (iaca::IACA{RowPivType,ColPivType,ConvCritType})(
     rowidcs::AbstractVector{Int}, colidcs::AbstractVector{Int}, maxrank::Int
 ) where {
-    RowPivType<:TreeMimicryPivoting{<:Any,<:Any,<:Any,<:EFIEDirectionalFilter},
+    RowPivType<:TreeMimicryPivoting{<:Any,<:Any,<:Any,<:AdaptiveEFIEFilter},
     ColPivType<:MaximumValue,
     ConvCritType<:ConvCrit,
 }
-    convcrit = iaca.convergence(maxrank)
+    convcrit = _buildconvcrit(iaca.convergence, nothing, colidcs, rowidcs, maxrank)
     rowpivstrat = _buildpivstrat(convcrit, iaca.rowpivoting, colidcs, rowidcs, maxrank)
     return IACA(rowpivstrat, iaca.columnpivoting(colidcs), convcrit)
 end
@@ -82,7 +94,7 @@ function reset!(
 ) where {RP<:GeoPivStratFunctor,CP<:MaximumValueFunctor,CC<:ConvCritFunctor}
     reset!(iaca.rowpivoting, colidcs, rowidcs)
     reset!(iaca.columnpivoting, colidcs)
-    reset!(iaca.convergence)
+    reset!(iaca.convergence, colidcs, rowidcs)
     return nothing
 end
 
@@ -150,7 +162,9 @@ function (iaca::IACA{RowPivType,ColPivType,ConvCritType})(
         rowpivs[npivot],
         view(colidcs, 1:maxcolumn),
     )
-    _iaca_normF!(iaca.convergence, view(rowbuffer, npivot, 1:maxcolumn), npivot)
+    _iaca_normF!(
+        iaca.convergence, view(rowbuffer, npivot, 1:maxcolumn), npivot, rowpivs[npivot]
+    )
     colbuffer[1, 1] = K(1.0)
     colpivs[npivot] = iaca.columnpivoting(view(rowbuffer, npivot, 1:maxcolumn))
 
@@ -168,7 +182,9 @@ function (iaca::IACA{RowPivType,ColPivType,ConvCritType})(
         )
 
         # Norm update
-        _iaca_normF!(iaca.convergence, view(rowbuffer, npivot, 1:maxcolumn), npivot)
+        _iaca_normF!(
+            iaca.convergence, view(rowbuffer, npivot, 1:maxcolumn), npivot, rowpivs[npivot]
+        )
 
         colbuffer[npivot, npivot] = K(1.0)
         for k in 1:(npivot - 1)
@@ -189,17 +205,18 @@ function (iaca::IACA{RowPivType,ColPivType,ConvCritType})(
     rowidcs::AbstractVector{Int}, colidcs::AbstractVector{Int}, maxrank::Int
 ) where {RowPivType<:MaximumValue,ColPivType<:GeoPivStrat,ConvCritType<:ConvCrit}
     colpivstrat = _buildpivstrat(iaca.columnpivoting, rowidcs, colidcs, maxrank)
-    return IACA(iaca.rowpivoting(rowidcs), colpivstrat, iaca.convergence(maxrank))
+    convcrit = _buildconvcrit(iaca.convergence, nothing, rowidcs, colidcs, maxrank)
+    return IACA(iaca.rowpivoting(rowidcs), colpivstrat, convcrit)
 end
 
 function (iaca::IACA{RowPivType,ColPivType,ConvCritType})(
     rowidcs::AbstractVector{Int}, colidcs::AbstractVector{Int}, maxrank::Int
 ) where {
     RowPivType<:MaximumValue,
-    ColPivType<:TreeMimicryPivoting{<:Any,<:Any,<:Any,<:EFIEDirectionalFilter},
+    ColPivType<:TreeMimicryPivoting{<:Any,<:Any,<:Any,<:AdaptiveEFIEFilter},
     ConvCritType<:ConvCrit,
 }
-    convcrit = iaca.convergence(maxrank)
+    convcrit = _buildconvcrit(iaca.convergence, nothing, rowidcs, colidcs, maxrank)
     colpivstrat = _buildpivstrat(convcrit, iaca.columnpivoting, rowidcs, colidcs, maxrank)
     return IACA(iaca.rowpivoting(rowidcs), colpivstrat, convcrit)
 end
@@ -209,7 +226,7 @@ function reset!(
 ) where {RP<:MaximumValueFunctor,CP<:GeoPivStratFunctor,CC<:ConvCritFunctor}
     reset!(iaca.rowpivoting, rowidcs)
     reset!(iaca.columnpivoting, rowidcs, colidcs)
-    reset!(iaca.convergence)
+    reset!(iaca.convergence, rowidcs, colidcs)
     return nothing
 end
 
@@ -277,7 +294,9 @@ function (iaca::IACA{RowPivType,ColPivType,ConvCritType})(
         view(rowidcs, 1:maxrow),
         colpivs[npivot],
     )
-    _iaca_normF!(iaca.convergence, view(colbuffer, 1:maxrow, npivot), npivot)
+    _iaca_normF!(
+        iaca.convergence, view(colbuffer, 1:maxrow, npivot), npivot, colpivs[npivot]
+    )
     rowbuffer[1, 1] = K(1.0)
     rowpivs[npivot] = iaca.rowpivoting(view(colbuffer, 1:maxrow, npivot))
 
@@ -296,7 +315,9 @@ function (iaca::IACA{RowPivType,ColPivType,ConvCritType})(
         )
 
         # Norm update
-        _iaca_normF!(iaca.convergence, view(colbuffer, 1:maxrow, npivot), npivot)
+        _iaca_normF!(
+            iaca.convergence, view(colbuffer, 1:maxrow, npivot), npivot, colpivs[npivot]
+        )
 
         rowbuffer[npivot, npivot] = K(1.0)
         for k in 1:(npivot - 1)

@@ -12,6 +12,8 @@ stateful [`PivStratFunctor`](@ref) instances when invoked with index information
   - [`GeoPivStrat`](@ref): Geometric strategies (e.g., fill distance, Leja points)
   - [`ValuePivStrat`](@ref): Value-based strategies (e.g., maximum absolute value)
   - [`ConvPivStrat`](@ref): Convergence-driven strategies (e.g., random sampling)
+  - [`FullPivStrat`](@ref): Strategies on the complete residual block, for
+    [`FullPivotingACA`](@ref) (e.g., full pivoting)
 
 # Interface
 
@@ -67,7 +69,6 @@ ACA algorithm. Most common approach for general matrices.
 # Concrete Types
 
   - [`MaximumValue`](@ref): Selects index with maximum absolute value (standard ACA)
-  - [`FullPivoting`](@ref): Selects the largest residual entry in the complete matrix
 """
 abstract type ValuePivStrat <: PivStrat end
 
@@ -85,6 +86,28 @@ randomization to improve robustness.
     convergence samples
 """
 abstract type ConvPivStrat <: PivStrat end
+
+"""
+    FullPivStrat <: PivStrat
+
+Abstract type for pivoting strategies of [`FullPivotingACA`](@ref), which select the
+row and the column of each pivot together from the complete residual block.
+
+# Concrete Types
+
+  - [`FullPivoting`](@ref): Selects the largest residual entry
+
+# Interface
+
+Concrete subtypes should implement:
+
+  - `(strategy::MyFullPivStrat)(nrows::Int, ncols::Int)`: Create functor for blocks up
+    to `nrows × ncols`
+  - `reset!(functor, rowidcs, colidcs)`: Prepare the functor for a new block
+  - `(functor::MyFullPivStratFunctor)(A::AbstractMatrix, k::Int)`: Select the pivot
+    `(row, column)` of step `k` from the residual block `A[k:end, k:end]` and record it
+"""
+abstract type FullPivStrat <: PivStrat end
 
 """
     GeoPivStratFunctor <: PivStratFunctor
@@ -107,6 +130,13 @@ Abstract type for stateful value-based pivoting functors.
 """
 abstract type ValuePivStratFunctor <: PivStratFunctor end
 
+"""
+    FullPivStratFunctor <: PivStratFunctor
+
+Abstract type for stateful pivoting functors of [`FullPivotingACA`](@ref).
+"""
+abstract type FullPivStratFunctor <: PivStratFunctor end
+
 _buildpivstrat(strat::PivStrat, _, idcs) = strat(idcs)
 
 function Base.resize!(functor::PivStratFunctor, args...)
@@ -115,6 +145,14 @@ end
 
 function reset!(functor::PivStratFunctor, args...)
     return throw(ArgumentError("reset! is not implemented for $(typeof(functor))."))
+end
+
+# A strategy builds its functor for the algorithms it supports, e.g. `(idcs)` for ACA or
+# `(nrows, ncols)` for FullPivotingACA.
+function (strat::PivStrat)(args...)
+    return throw(
+        ArgumentError("$(typeof(strat)) is not implemented for arguments $(typeof(args)).")
+    )
 end
 
 @inline function _centroid(

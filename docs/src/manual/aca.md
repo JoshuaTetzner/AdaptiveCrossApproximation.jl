@@ -154,15 +154,12 @@ ACA.
 
 ## Full-Pivoted ACA
 
-When the complete dense matrix is already available, [`FullPivoting`](@ref) can
-select every pivot from the entire remaining residual matrix:
+When the complete dense matrix is already available, [`FullPivotingACA`](@ref)
+works on the whole matrix in place, and [`FullPivoting`](@ref) selects every pivot
+from the entire remaining residual matrix:
 
 ```@example manual-aca
-fullpivoted = ACA(
-    FullPivoting(),
-    FullPivoting(),
-    FNormEstimator(1e-6),
-)
+fullpivoted = FullPivotingACA(FullPivoting(), FNormEstimator(1e-6))
 
 workingmatrix = copy(A)
 rank, rowpivots, columnpivots = fullpivoted(workingmatrix, min(size(A)...))
@@ -180,6 +177,30 @@ by `s/(s-r)`, where `s` is the sampled column count and `r` the current rank.
 This assumes a far field much larger than the sample and representative remaining
 residual entries. It requires no full far-field column count. NCA's batched
 bottom-up compressor enables this mode on both CPU and GPU.
+
+For a geometry-selected column sample, [`GeoFNormEstimator`](@ref)
+replaces the block's own norm by a distance-weighted reference norm. It holds the
+positions of the row and column basis functions; the call passes the block's row
+and column indices into them:
+
+```julia
+# testpos: positions of the rows' basis functions, trialpos: of the columns'.
+weighted = FullPivotingACA(FullPivoting(), GeoFNormEstimator(1e-3, testpos, trialpos))
+rank, rows, columns = weighted(
+    copy(sampled_block), maxrank; sampled=true, rowidcs, colidcs
+)
+```
+
+Column `j` is weighted by `d_j^3`, its cubed distance from the centroid of
+`testpos[rowidcs]`, and the reference is
+`sqrt(s * sum(d_j^3 * norm(column_j)^2) / sum(d_j^3))`, computed once from the
+original columns. The correction is empirical and applies to the reference, not to
+the residual. The same criterion weights the accumulated reference norm of the
+partial `ACA`, and of `IACA` when wrapped in `FNormExtrapolator` or
+`PhaseExtrapolator`.
+**GPU caution:** the criterion is not yet wired into the CUDA callable.
+Its effect on accuracy, weighted reductions, memory transfers and runtime must
+be checked before enabling the correction in the GPU path.
 
 For the algorithms and the available combinations of pivoting and convergence
 strategies, see the [ACA theory](../details/aca.md).

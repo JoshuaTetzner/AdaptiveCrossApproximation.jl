@@ -9,6 +9,7 @@ AdaptiveCrossApproximation._treepositions(space::BEAST.Space) = BEAST.positions(
 
 include("kernelmatrix.jl")
 include("rwgorientations.jl")
+include("mfie.jl")
 
 function AdaptiveCrossApproximation.tofarquadstrat(qs::BEAST.DoubleNumWiltonSauterQStrat)
     return BEAST.DoubleNumQStrat(qs.outer_rule_far, qs.inner_rule_far)

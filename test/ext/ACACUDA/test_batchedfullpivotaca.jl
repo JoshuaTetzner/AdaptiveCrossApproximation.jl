@@ -40,7 +40,7 @@ end
         @test acaext !== nothing
 
         maxrank = 30
-        aca = ACA(FullPivoting(), FullPivoting(), FNormEstimator(1e-12))
+        aca = FullPivotingACA(FullPivoting(), FNormEstimator(1e-12))
 
         @testset "CPU reference (T=$T)" for T in (ComplexF64, Float64)
             buffer, originals, rowoffsets, ncols, specs = _build_level_buffer(;
@@ -100,7 +100,7 @@ end
             A = zeros(T, m, 3)
             A[1, 1], A[2, 2], A[3, 3] = 1, 0.009, 0.001
             tol = real(T)(1e-2)
-            aca = ACA(FullPivoting(), FullPivoting(), FNormEstimator(tol))
+            aca = FullPivotingACA(FullPivoting(), FNormEstimator(tol))
             @test first(aca(copy(A), 3)) == 1
             rank, rp, cp = aca(copy(A), 3; sampled=true)
             @test rank == 2
@@ -151,7 +151,7 @@ end
         for A in (reshape([2.0, 1.0], 1, 2), reshape([2.0, 1.0], 2, 1), zeros(3, 2)),
             sampled in (false, true)
 
-            aca = ACA(FullPivoting(), FullPivoting(), FNormEstimator(1e-3))
+            aca = FullPivotingACA(FullPivoting(), FNormEstimator(1e-3))
             rank, rp, cp = aca(copy(A), min(size(A)...); sampled)
             @test rank == (iszero(norm(A)) ? 0 : 1)
             if CUDA.functional()

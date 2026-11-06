@@ -1,20 +1,25 @@
 """
-    FNormExtrapolator{F} <: ConvCrit
+    FNormExtrapolator{F,E} <: ConvCrit
 
 Convergence criterion using polynomial extrapolation of pivot norms.
 Combines norm estimation with quadratic extrapolation to predict convergence.
 
 # Fields
 
-  - `estimator::FNormEstimator{F}`: Underlying norm estimator
+  - `estimator::E`: Underlying norm estimator, [`FNormEstimator`](@ref) or
+    [`GeoFNormEstimator`](@ref)
 """
-struct FNormExtrapolator{F} <: ConvCrit
-    estimator::FNormEstimator{F}
+struct FNormExtrapolator{F,E<:AbstractFNormEstimator} <: ConvCrit
+    estimator::E
 end
 
-struct FNormExtrapolatorFunctor{F} <: ConvCritFunctor
+function FNormExtrapolator(estimator::AbstractFNormEstimator)
+    return FNormExtrapolator{typeof(tolerance(estimator)),typeof(estimator)}(estimator)
+end
+
+struct FNormExtrapolatorFunctor{F,E<:AbstractFNormEstimatorFunctor} <: ConvCritFunctor
     lastnorms::Vector{F}
-    estimator::FNormEstimatorFunctor{F}
+    estimator::E
 end
 
 """
@@ -34,11 +39,20 @@ function (cc::FNormExtrapolator{F})(maxrank::Int) where {F<:Real}
     return FNormExtrapolatorFunctor(zeros(F, maxrank), cc.estimator())
 end
 
-_buildconvcrit(cc::FNormExtrapolator, A, rowidcs, colidcs, maxrank) = cc(maxrank)
+function _buildconvcrit(cc::FNormExtrapolator{F}, A, rowidcs, colidcs, maxrank) where {F}
+    estimator = _buildconvcrit(cc.estimator, A, rowidcs, colidcs, maxrank)
+    return FNormExtrapolatorFunctor(zeros(F, maxrank), estimator)
+end
 
 function reset!(convcrit::FNormExtrapolatorFunctor)
     fill!(convcrit.lastnorms, zero(eltype(convcrit.lastnorms)))
     reset!(convcrit.estimator)
+    return nothing
+end
+
+function reset!(convcrit::FNormExtrapolatorFunctor, rowidcs, colidcs)
+    fill!(convcrit.lastnorms, zero(eltype(convcrit.lastnorms)))
+    reset!(convcrit.estimator, rowidcs, colidcs)
     return nothing
 end
 

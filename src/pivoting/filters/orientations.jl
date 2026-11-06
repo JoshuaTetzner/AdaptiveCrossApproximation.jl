@@ -2,7 +2,7 @@
 #
 # These helpers turn per-basis-function geometric data (edge directions, face
 # normals) into the integer group IDs and per-node direction sets consumed by
-# the `EFIEDirectionalFilter`. They depend only on the ACA tree stubs
+# the `AdaptiveEFIEFilter`. They depend only on the ACA tree stubs
 # (`values`, `children`, `parent`) and Julia Base, so backend-specific data
 # extraction (e.g. `rwgorientations` for BEAST spaces) is provided by extensions.
 
@@ -88,10 +88,13 @@ end
 
 @inline function _canonical_direction_key(v; digits=1)
     scale = 10.0^digits
-    x = round(Int16, abs(v[1]) * scale)
-    y = round(Int16, abs(v[2]) * scale)
-    z = round(Int16, abs(v[3]) * scale)
-    return (x, y, z)
+    x = round(Int16, v[1] * scale)
+    y = round(Int16, v[2] * scale)
+    z = round(Int16, v[3] * scale)
+    # Identify only antiparallel lines, preserving relative component signs.
+    # Canonicalize after rounding so near-zero leading components are stable.
+    flip = x < 0 || (iszero(x) && y < 0) || (iszero(x) && iszero(y) && z < 0)
+    return flip ? (-x, -y, -z) : (x, y, z)
 end
 
 @inline function _keyvector(key)
@@ -254,7 +257,7 @@ group occurs among its basis functions and selects up to `max_orientations` mutu
 at least `active_probability` of the node's basis functions, requiring the dominant
 direction to cover at least `primary_probability` and secondary ones at least
 `secondary_probability`. If no direction set is dominant enough, the node inherits its
-parent's set. Used to drive the [`EFIEDirectionalFilter`](@ref), which restricts
+parent's set. Used to drive the [`AdaptiveEFIEFilter`](@ref), which restricts
 descent/pivoting to one orientation group at a time.
 
 # Returns
@@ -265,7 +268,7 @@ descent/pivoting to one orientation group at a time.
 
 # See also
 
-[`basisfunction_orientation_ids`](@ref), [`EFIEDirectionalFilter`](@ref)
+[`basisfunction_orientation_ids`](@ref), [`AdaptiveEFIEFilter`](@ref)
 """
 function node_normal_orientation_sets(
     normals,

@@ -1,5 +1,5 @@
 """
-    PhaseExtrapolator{F} <: ConvCrit
+    PhaseExtrapolator{F,E} <: ConvCrit
 
 Convergence criterion using polynomial extrapolation of pivot norms across multiple phases.
 
@@ -9,14 +9,19 @@ tolerance. Stopping requires two consecutive pivots that satisfy the criterion.
 
 # Fields
 
-  - `estimator::FNormEstimator{F}`: Underlying norm estimator
+  - `estimator::E`: Underlying norm estimator, [`FNormEstimator`](@ref) or
+    [`GeoFNormEstimator`](@ref)
 
 # See also
 
 `FNormExtrapolator`, `PhaseExtrapolatorFunctor`, `reset_phase!`
 """
-struct PhaseExtrapolator{F} <: ConvCrit
-    estimator::FNormEstimator{F}
+struct PhaseExtrapolator{F,E<:AbstractFNormEstimator} <: ConvCrit
+    estimator::E
+end
+
+function PhaseExtrapolator(estimator::AbstractFNormEstimator)
+    return PhaseExtrapolator{typeof(tolerance(estimator)),typeof(estimator)}(estimator)
 end
 
 function PhaseExtrapolator(tol::F) where {F<:Real}
@@ -24,7 +29,7 @@ function PhaseExtrapolator(tol::F) where {F<:Real}
 end
 
 """
-    PhaseExtrapolatorFunctor{F} <: ConvCritFunctor
+    PhaseExtrapolatorFunctor{F,E} <: ConvCritFunctor
 
 Stateful functor for [`PhaseExtrapolator`](@ref).
 
@@ -33,14 +38,15 @@ to predict convergence. Requires two consecutive converging pivots before stoppi
 
 # Fields
 
-  - `estimator::FNormEstimatorFunctor{F}`: Moving-average norm state
+  - `estimator::E`: Moving-average norm state of the underlying estimator
   - `lastnorms::Vector{F}`: Per-pivot norms, indexed by pivot number
   - `normdirections::Vector{Int32}`: Phase label for each pivot
   - `lastconverged::Bool`: Whether the previous pivot also converged
   - `currentdirection::Int32`: Phase label currently active (set via `reset_phase!`)
 """
-mutable struct PhaseExtrapolatorFunctor{F} <: ConvCritFunctor
-    estimator::FNormEstimatorFunctor{F}
+mutable struct PhaseExtrapolatorFunctor{F,E<:AbstractFNormEstimatorFunctor} <:
+               ConvCritFunctor
+    estimator::E
     lastnorms::Vector{F}
     normdirections::Vector{Int32}
     fitbuffer::Vector{F}
@@ -53,8 +59,17 @@ function (cc::PhaseExtrapolator{F})() where {F<:Real}
 end
 
 function (cc::PhaseExtrapolator{F})(maxrank::Int) where {F<:Real}
+    return _phaseextrapolatorfunctor(cc.estimator(), F, maxrank)
+end
+
+function _buildconvcrit(cc::PhaseExtrapolator{F}, A, rowidcs, colidcs, maxrank) where {F}
+    estimator = _buildconvcrit(cc.estimator, A, rowidcs, colidcs, maxrank)
+    return _phaseextrapolatorfunctor(estimator, F, maxrank)
+end
+
+function _phaseextrapolatorfunctor(estimator, ::Type{F}, maxrank::Int) where {F}
     return PhaseExtrapolatorFunctor(
-        cc.estimator(),
+        estimator,
         zeros(F, maxrank),
         zeros(Int32, maxrank),
         Vector{F}(),
@@ -63,10 +78,19 @@ function (cc::PhaseExtrapolator{F})(maxrank::Int) where {F<:Real}
     )
 end
 
-_buildconvcrit(cc::PhaseExtrapolator, A, rowidcs, colidcs, maxrank) = cc(maxrank)
-
 function reset!(convcrit::PhaseExtrapolatorFunctor)
     reset!(convcrit.estimator)
+    _resetphasestate!(convcrit)
+    return nothing
+end
+
+function reset!(convcrit::PhaseExtrapolatorFunctor, rowidcs, colidcs)
+    reset!(convcrit.estimator, rowidcs, colidcs)
+    _resetphasestate!(convcrit)
+    return nothing
+end
+
+function _resetphasestate!(convcrit::PhaseExtrapolatorFunctor)
     fill!(convcrit.lastnorms, zero(eltype(convcrit.lastnorms)))
     fill!(convcrit.normdirections, Int32(0))
     convcrit.lastconverged = false

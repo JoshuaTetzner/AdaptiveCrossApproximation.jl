@@ -118,6 +118,73 @@ be combined with a [`PivotingFilter`](@ref), such as
 [`EFIEDirectionalFilter`](@ref), when the basis functions require directional
 selection.
 
+For geometric sampling without normal-direction phases, use
+`TreeMimicryPivoting(tpos, spos, tree, EdgeWeightFilter(candidate_space))` with a
+BEAST RWG space. By default it groups the pair `(edge direction, normal direction)`:
+the same edge on two differently oriented surfaces is counted separately.
+Normal weighting also acts at every level of tree descent. For normal-group
+proportions `p_g` in a node and previous sample counts `m_g`, the node's geometric
+score is multiplied by `1 / (1 + sum(p_g * m_g))`. The proportions are computed
+bottom-up once when the filter is attached to the tree, without materializing
+internal-node values. Each weight evaluation visits only the selected pivots.
+For a node with one normal this is `1 / (1 + m_g)`; mixed nodes use the expected
+normal reuse count. Trees additionally need a `root` method.
+
+Unused normals have strict priority when the active far field contains at most
+`maxnormalgroups=6` normal groups: while any
+normal group is unused, descent accepts only nodes containing an unused normal,
+and leaf selection accepts only candidates with an unused normal. This covers
+each available normal before repeating one, provided the sample budget is at
+least the number of normal groups. The unknown-normal group `0` is included.
+After coverage, all normals become eligible and the weights continue to apply.
+With more than six groups, the forcing is disabled and the weights remain active.
+
+Within each normal group of the selected leaf, unused edges have priority only
+when there are at most `maxedgegroups=3` edge groups. Edge weights remain active
+above this threshold. The geometric score is multiplied by `1 / (1 + m)` for
+`m` previous samples in the joint edge/normal group.
+The normal-coverage priority applies across the far field; joint edge/normal
+coverage remains a preference within the selected leaf.
+`EdgeWeightFilter(candidate_space; use_normals=false)` enables an edge-only
+comparison. Precomputed labels are accepted as `EdgeWeightFilter(edge_ids)` or
+`EdgeWeightFilter(edge_ids, normal_ids)`; joint labels are built once so pivot
+selection still compares one integer per used sample. A zero normal is an
+unknown-normal group and never excludes a pivot.
+
+The strategy can be called directly to collect a fixed number of geometric
+samples, with no phases or convergence feedback. It also works with ordinary
+IACA criteria. Both thresholds are configurable, and `0` disables that forcing
+while preserving weights. These are activation limits, not direction-merging
+caps. BC/RT expansions use full-support normals and an integrated-current edge
+orientation proxy. No coplanar elimination is performed by this weighting filter.
+
+For batched Maxwell double-layer sampling use [`MFIEFilter`](@ref):
+
+```julia
+filter = MFIEFilter(testspace, trialspace)
+pivotselector = TreeMimicryPivoting(testspace.pos, trialspace.pos, trialtree, filter)
+```
+
+If the complete reference supports are planar, candidate supports in that same
+physical plane are excluded. A single reference RWG or BC can establish the
+plane from its support triangles; reference-point centroids are not used for
+this test. Shifted parallel planes and supports crossing a crease remain
+eligible. Nonplanar references use the same orientation weighting as
+`EdgeWeightFilter`, with no plane exclusion. Reverse the two spaces and use the
+test tree for trial-side selection.
+
+The BEAST constructor caches shared physical-plane labels from all nonzero
+triangle shapes, including BC expansions. Its default geometric tolerance is
+`128eps(T) * geometry_diameter`, independent of the ACA tolerance;
+`planarity_atol` and `planarity_rtol` can override it. Plane and orientation
+histograms are prepared once. Eligible normal counts and weights exclude the
+rejected plane, so rejected orientations cannot consume coverage slots.
+
+MFIE sampling returns `0` when exhausted. `BatchedBottomUp` stops there and
+returns fewer pivots, including an empty set when all candidates are coplanar.
+This exclusion applies to the double-layer integral; the local MFIE identity
+or jump contribution is assembled separately.
+
 ### Convergence Criteria
 
 The standard IACA criterion extrapolates the decay of the sampled residual-vector

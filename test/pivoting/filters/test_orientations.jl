@@ -29,6 +29,14 @@ using Test
         ) == (0, 0, 0)
         @test AdaptiveCrossApproximation._iszero_direction_key((0, 0, 0))
         @test !AdaptiveCrossApproximation._iszero_direction_key((1, 0, 0))
+        diagonal = normalize(SVector(1.0, -1.0, 0.0))
+        @test AdaptiveCrossApproximation._canonical_direction_key(diagonal) ==
+            AdaptiveCrossApproximation._canonical_direction_key(-diagonal)
+        @test AdaptiveCrossApproximation._canonical_direction_key(diagonal) !=
+            AdaptiveCrossApproximation._canonical_direction_key(abs.(diagonal))
+        almostzero = normalize(SVector(-1e-8, 1.0, -1.0))
+        @test AdaptiveCrossApproximation._canonical_direction_key(almostzero) ==
+            AdaptiveCrossApproximation._canonical_direction_key(-almostzero)
     end
 
     @testset "_keyvector / _absdot" begin
