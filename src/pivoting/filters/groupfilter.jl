@@ -64,8 +64,12 @@ coplanar test and trial functions in the Maxwell double layer:
   - groups are physical planes instead of normal directions, so parallel planes
     (including the two faces of a thin wall) are separate groups; each selected
     normal contributes its two largest planes, giving at most six groups;
-  - if all reference supports lie in one plane, candidates in that plane are
-    excluded.
+  - a plane `P` couples only to the reference supports outside `P`, so its group
+    gets at most that many pivots; if all reference supports lie in `P`, its
+    candidates are excluded;
+  - if the eligible far field holds only one plane and crease supports, and the
+    plane holds more than 75% of it, the creases form a rest group of weight 1/2
+    (only creases see the reference part coplanar with that plane).
 
 Plane labels are shared between both spaces; `0` marks a nonplanar support.
 `planenormals[p]` is the normal group of plane `p` and `normals[g]` a
@@ -345,6 +349,13 @@ function _reset_filterstate!(fs::GroupFilterState, functor, refidcs)
             fs.labelgroups[bestlabel] = fs.nlabelgroups
         end
     end
+    # MFIE: a single plane holding more than 75% of the far field next to crease
+    # supports keeps the schedule: the creases form the rest group (weight 1/2).
+    oneplane =
+        filter isa MFIEFilter &&
+        length(fs.touchedlabels) == 1 &&
+        fs.groupsizes[1] < total &&
+        4 * fs.groupsizes[1] > 3 * total
     @inbounds for label in fs.touchedlabels
         fs.labeltotals[label] = 0
     end
@@ -354,7 +365,7 @@ function _reset_filterstate!(fs::GroupFilterState, functor, refidcs)
     empty!(fs.touchedlabels)
     empty!(fs.touchednormals)
 
-    if fs.nlabelgroups < 2
+    if fs.nlabelgroups < 2 && !oneplane
         @inbounds for g in 1:(fs.nlabelgroups)
             fs.labelgroups[fs.grouplabels[g]] = 0
         end
@@ -363,6 +374,22 @@ function _reset_filterstate!(fs::GroupFilterState, functor, refidcs)
     end
     fs.ngroups = fs.nlabelgroups
     rest = total - sum(view(fs.groupsizes, 1:(fs.nlabelgroups)))
+    # MFIE: a plane P couples only to the reference supports outside P, so its group
+    # adds at most that many to the rank and gets at most that many pivots (s∖P).
+    # `grouptaken` counts the reference supports in each plane group first.
+    if filter isa MFIEFilter
+        @inbounds for idx in refidcs
+            label = filter.referencelabels[idx]
+            iszero(label) && continue
+            g = fs.labelgroups[label]
+            iszero(g) || (fs.grouptaken[g] += 1)
+        end
+        @inbounds for g in 1:(fs.nlabelgroups)
+            outside = length(refidcs) - fs.grouptaken[g]
+            fs.groupsizes[g] = min(fs.groupsizes[g], outside)
+            fs.grouptaken[g] = 0
+        end
+    end
     if rest > 0
         fs.ngroups += 1
         fs.grouplabels[fs.ngroups] = 0
@@ -379,12 +406,13 @@ end
 end
 
 # Group with the fewest pivots relative to its weight; the rest group has weight
-# 1 / nlabelgroups. Ties go to the label groups.
+# 1 / nlabelgroups, at most 1/2 (MFIE single plane). Ties go to the label groups.
 function _lightest_group(fs::GroupFilterState)
     best, bestload = _nodirection(), typemax(Int)
+    restweight = max(fs.nlabelgroups, 2)
     @inbounds for g in 1:(fs.ngroups)
         fs.grouptaken[g] < fs.groupsizes[g] || continue
-        load = g > fs.nlabelgroups ? fs.grouptaken[g] * fs.nlabelgroups : fs.grouptaken[g]
+        load = g > fs.nlabelgroups ? fs.grouptaken[g] * restweight : fs.grouptaken[g]
         if load < bestload
             best, bestload = Int32(g), load
         end
@@ -430,6 +458,16 @@ end
     label = @inbounds fs.filter.labels[idx]
     label == fs.excluded && return false
     return dir < 0 || _group(fs, label) == dir
+end
+
+# All indices except those in the excluded plane.
+function _eligiblecount(fs::GroupFilterState, functor::TreeMimicryPivotingFunctor, node::Int)
+    filter = fs.filter
+    n = 0
+    @inbounds for e in filter.nodefirst[node]:filter.nodelast[node]
+        filter.nodelabels[e] == fs.excluded || (n += filter.nodecounts[e])
+    end
+    return n
 end
 
 @inline _has_edge_keys(::GroupFilterState) = true

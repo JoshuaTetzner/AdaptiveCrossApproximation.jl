@@ -89,6 +89,16 @@ mutable struct TreeMimicryPivotingFunctor{D,T,TreeType,Filter,FState} <: GeoPivS
     usednodes::Vector{Int}
     usedidcs::Vector{Int}
     candidatebuffers::Vector{Vector{Int}}
+    pivotbuffer::Vector{T}
+    leafused::Vector{Int}
+    farlogr2::Vector{T}
+    farlogleja::Vector{T}
+    farlogh2::Vector{T}
+    farcount::Int
+    usedfar::Vector{Int}       # far-field position of every pivot
+    farshell::Vector{Int}      # buffers of `stratifiedweights`
+    shellcount::Vector{T}
+    shellpivots::Vector{Int}
 end
 
 function _functor(
@@ -109,6 +119,16 @@ function _functor(
         zeros(Int, maxrank),
         zeros(Int, maxrank),
         Vector{Int}[],
+        zeros(T, 4 * maxrank),
+        zeros(Int, maxrank),
+        zeros(T, nactive),
+        zeros(T, nactive),
+        zeros(T, nactive),
+        0,
+        zeros(Int, maxrank),
+        zeros(Int, nactive),
+        T[],
+        Int[],
     )
     _reset_filterstate!(filterstate, functor, refidcs)
     return functor
@@ -131,6 +151,12 @@ function Base.resize!(pivstrat::TreeMimicryPivotingFunctor, nactive::Int)
         resize!(pivstrat.leja, nactive)
         resize!(pivstrat.w, nactive)
     end
+    if length(pivstrat.farlogr2) < nactive
+        resize!(pivstrat.farlogr2, nactive)
+        resize!(pivstrat.farlogleja, nactive)
+        resize!(pivstrat.farlogh2, nactive)
+        resize!(pivstrat.farshell, nactive)
+    end
     pivstrat.nactive = nactive
     return nothing
 end
@@ -151,6 +177,7 @@ function reset!(
     fill!(pivstrat.emptyclusters, 0)
     fill!(pivstrat.usednodes, 0)
     fill!(pivstrat.usedidcs, 0)
+    fill!(pivstrat.usedfar, 0)
     pivstrat.nempty = 0
     _reset_filterstate!(pivstrat.filterstate, pivstrat, refidcs)
     return nothing
@@ -213,41 +240,56 @@ end
     return best
 end
 
+# Squared distance to the reference centroid (`w`), minimum (`h`) and scaled product
+# (`leja`) of the squared distances to the previous pivots. Each pivot has the scale
+# `|pⱼ - c₁|² + s²` (center `c₁` of the first node, spread `s` of the node centers), which
+# bounds every scaled squared distance by 2. Returns the inverse of the smallest scale.
 function _node_score!(
     pivstrat::TreeMimicryPivotingFunctor{D,T}, nodes, npivot::Int
 ) where {D,T}
     n = local_reset!(pivstrat, length(nodes))
     pos = pivstrat.pivoting.pos
     tree = pivstrat.pivoting.tree
+    c1 = center(tree, nodes[1])
+    spread2 = zero(T)
     @inbounds for i in 1:n
         c = center(tree, nodes[i])
-        pivstrat.w[i] = inv(norm(c - pivstrat.refcentroid))
-        if npivot > 1
-            pivstrat.h[i] = norm(pos[pivstrat.usedidcs[1]] - c)
-            pivstrat.leja[i] = pivstrat.h[i]
-            for j in 2:(npivot - 1)
-                dist = norm(pos[pivstrat.usedidcs[j]] - c)
-                pivstrat.h[i] = min(pivstrat.h[i], dist)
-                pivstrat.leja[i] *= dist
-            end
+        spread2 = max(spread2, sum(abs2, c - c1))
+        pivstrat.w[i] = sum(abs2, c - pivstrat.refcentroid)
+        pivstrat.h[i] = typemax(T)
+    end
+    hscale = typemax(T)
+    @inbounds for j in 1:(npivot - 1)
+        pj = pos[pivstrat.usedidcs[j]]
+        d2c = sum(abs2, pj - c1) + spread2
+        iszero(d2c) || (hscale = min(hscale, d2c))
+        scale = iszero(d2c) ? one(T) : inv(d2c)
+        for i in 1:n
+            d2 = sum(abs2, pj - center(tree, nodes[i]))
+            pivstrat.h[i] = min(pivstrat.h[i], d2)
+            pivstrat.leja[i] *= d2 * scale
         end
     end
-    return n
+    return n, hscale == typemax(T) ? one(T) : inv(hscale)
 end
 
+# Ranks the nodes like the leaf candidates in `_best_leaf_index`: by the power
+# `2(npivot-1)` of the score `leja^(2/(npivot-1)) * h * w^p`.
 function _best_node(
     pivstrat::TreeMimicryPivotingFunctor{D,T}, nodes, npivot::Int
 ) where {D,T}
-    n = _node_score!(pivstrat, nodes, npivot)
-    exponent = npivot == 1 ? zero(T) : T(2) / T(npivot - 1)
+    n, hscale = _node_score!(pivstrat, nodes, npivot)
+    rscale = pivstrat.w[1]
+    iszero(rscale) && (rscale = one(T))
     p = pivstrat.pivoting.distanceexponent
     best = 1
     bestscore = zero(T)
     @inbounds for i in 1:n
+        attraction = rscale / pivstrat.w[i]
         score = if npivot == 1
-            pivstrat.w[i]^p
+            attraction
         else
-            (pivstrat.leja[i]^exponent) * pivstrat.h[i] * (pivstrat.w[i]^p)
+            pivstrat.leja[i]^2 * _ipow(pivstrat.h[i] * hscale * _ipow(attraction, p), npivot - 1)
         end
         if i == 1 || score > bestscore
             best = i
@@ -285,6 +327,90 @@ function _candidate_nodes(
     return out
 end
 
+# Scores of the far-field nodes, kept across pivots: the log squared distance to the
+# reference centroid and the sum and minimum of the log squared distances to the
+# previous pivots. Each new pivot adds one distance per far-field node.
+function _update_farscores!(pivstrat::TreeMimicryPivotingFunctor{D,T}, npivot::Int) where {D,T}
+    tree = pivstrat.pivoting.tree
+    pos = pivstrat.pivoting.pos
+    if npivot == 1
+        @inbounds for i in 1:(pivstrat.nactive)
+            c = center(tree, pivstrat.farfield[i])
+            pivstrat.farlogr2[i] = log(sum(abs2, c - pivstrat.refcentroid))
+            pivstrat.farlogleja[i] = zero(T)
+            pivstrat.farlogh2[i] = T(Inf)
+        end
+        pivstrat.farcount = 0
+    end
+    while pivstrat.farcount < npivot - 1
+        pivstrat.farcount += 1
+        pj = pos[pivstrat.usedidcs[pivstrat.farcount]]
+        @inbounds for i in 1:(pivstrat.nactive)
+            l = log(sum(abs2, pj - center(tree, pivstrat.farfield[i])))
+            pivstrat.farlogleja[i] += l
+            pivstrat.farlogh2[i] = min(pivstrat.farlogh2[i], l)
+        end
+    end
+    return nothing
+end
+
+# Best far-field position among `candidates`, ranked like `_best_node` by the logarithm
+# of the score's power `2(npivot-1)`.
+function _best_farnode(pivstrat::TreeMimicryPivotingFunctor{D,T}, candidates, npivot::Int) where {D,T}
+    p = pivstrat.pivoting.distanceexponent
+    best = 0
+    bestscore = zero(T)
+    @inbounds for i in candidates
+        score = if npivot == 1
+            -pivstrat.farlogr2[i]
+        else
+            2 * pivstrat.farlogleja[i] +
+            (npivot - 1) * (pivstrat.farlogh2[i] - p * pivstrat.farlogr2[i])
+        end
+        if iszero(best) || score > bestscore
+            best = i
+            bestscore = score
+        end
+    end
+    return best
+end
+
+# `_findcluster` on the far field, using the far-field scores kept across pivots.
+function _findcluster_far(pivstrat::TreeMimicryPivotingFunctor, npivot::Int, dir::Int32)
+    fs = pivstrat.filterstate
+    tree = pivstrat.pivoting.tree
+    farfield = pivstrat.farfield
+    candidates = _depth_buffer!(pivstrat, 1)
+    @inbounds for i in 1:(pivstrat.nactive)
+        node = farfield[i]
+        if !_emptycluster(pivstrat, node) && _accepts_node(fs, pivstrat, node, dir)
+            push!(candidates, i)
+        end
+    end
+    while !isempty(candidates)
+        position = _best_farnode(pivstrat, candidates, npivot)
+        node = farfield[position]
+        pivstrat.usedfar[npivot] = position
+        if iszero(firstchild(tree, node))
+            nodeidcs = values(tree, node)
+            allused = true
+            @inbounds for idx in nodeidcs
+                _used_index(pivstrat, idx, npivot - 1) && continue
+                allused = false
+                _accepts_index(fs, pivstrat, idx, dir) && return node
+            end
+            allused && _mark_emptycluster!(pivstrat, node)
+            filter!(i -> farfield[i] != node, candidates)
+            continue
+        end
+
+        target = _findcluster(pivstrat, children(tree, node), npivot, dir, 2)
+        !iszero(target) && return target
+        filter!(i -> farfield[i] != node, candidates)
+    end
+    return 0
+end
+
 function _findcluster(
     pivstrat::TreeMimicryPivotingFunctor, nodes, npivot::Int, dir::Int32, depth::Int=1
 )
@@ -314,34 +440,50 @@ function _findcluster(
 end
 
 # --- leaf selection --------------------------------------------------------
-function _leaf_score(
-    pivstrat::TreeMimicryPivotingFunctor{D,T}, localidx::Int, npivot::Int
-) where {D,T}
-    p = pivstrat.pivoting.distanceexponent
-    npivot == 1 && return pivstrat.w[localidx]^p
-    exponent = T(2) / T(npivot - 1)
-    return (pivstrat.leja[localidx]^exponent) * pivstrat.h[localidx] * (pivstrat.w[localidx]^p)
-end
-
-function _best_leaf_index(
-    pivstrat::TreeMimicryPivotingFunctor, nodeidcs, npivot::Int, dir::Int32
-)
-    fs = pivstrat.filterstate
-    n = local_reset!(pivstrat, length(nodeidcs))
-    pos = pivstrat.pivoting.pos
-    @inbounds for i in 1:n
-        idx = nodeidcs[i]
-        pivstrat.w[i] = inv(norm(pos[idx] - pivstrat.refcentroid))
-        if npivot > 1
-            pivstrat.h[i] = norm(pos[pivstrat.usedidcs[1]] - pos[idx])
-            pivstrat.leja[i] = pivstrat.h[i]
-            for j in 2:(npivot - 1)
-                dist = norm(pos[pivstrat.usedidcs[j]] - pos[idx])
-                pivstrat.h[i] = min(pivstrat.h[i], dist)
-                pivstrat.leja[i] *= dist
-            end
+# Previous pivots inside the leaf `node`: the only candidates of the leaf already used.
+@inline function _collect_leafused!(pivstrat::TreeMimicryPivotingFunctor, node::Int, nused::Int)
+    nlocal = 0
+    @inbounds for k in 1:nused
+        if pivstrat.usednodes[k] == node
+            nlocal += 1
+            pivstrat.leafused[nlocal] = pivstrat.usedidcs[k]
         end
     end
+    return nlocal
+end
+
+@inline function _leafused(pivstrat::TreeMimicryPivotingFunctor, idx::Int, nlocal::Int)
+    @inbounds for k in 1:nlocal
+        pivstrat.leafused[k] == idx && return true
+    end
+    return false
+end
+
+# x^n by repeated squaring, without the error compensation of `Float64^Int`: the
+# result only ranks candidates.
+@inline function _ipow(x::T, n::Int) where {T<:AbstractFloat}
+    r = one(T)
+    while n > 0
+        isodd(n) && (r *= x)
+        x *= x
+        n >>= 1
+    end
+    return r
+end
+
+# The leaf score `leja^(2/(npivot-1)) * h * w^p` (geometric mean and minimum distance to
+# the previous pivots, attraction `w = 1/distance` to the reference centroid) is ranked by
+# its power `2(npivot-1)`, `(Πd²)² * (h² / r²ᵖ)^(npivot-1)`, which needs neither square
+# roots nor real powers. The squared distances are scaled by constants per pivot and
+# per leaf, which keeps the integer powers in range and leaves the ranking unchanged.
+function _best_leaf_index(
+    pivstrat::TreeMimicryPivotingFunctor{D,T}, node::Int, nodeidcs, npivot::Int, dir::Int32
+) where {D,T}
+    fs = pivstrat.filterstate
+    n = length(nodeidcs)
+    pos = pivstrat.pivoting.pos
+    nprev = npivot - 1
+    nlocal = _collect_leafused!(pivstrat, node, nprev)
 
     # Edge balancing: with two or three edge keys among the eligible candidates only
     # the keys with the fewest previous pivots are allowed (0 = disallowed); with
@@ -351,7 +493,7 @@ function _best_leaf_index(
     if _has_edge_keys(fs)
         @inbounds for i in 1:n
             idx = nodeidcs[i]
-            _used_index(pivstrat, idx, npivot - 1) && continue
+            _leafused(pivstrat, idx, nlocal) && continue
             _accepts_index(fs, pivstrat, idx, dir) || continue
             key = _edge_key(fs, idx)
             (key == key1 || key == key2 || key == key3) && continue
@@ -363,7 +505,7 @@ function _best_leaf_index(
         end
         if 2 <= nkeys <= 3
             count1 = count2 = count3 = 0
-            @inbounds for k in 1:(npivot - 1)
+            @inbounds for k in 1:nprev
                 key = _edge_key(fs, pivstrat.usedidcs[k])
                 count1 += key == key1
                 count2 += key == key2
@@ -378,17 +520,54 @@ function _best_leaf_index(
     end
     balance = 2 <= nkeys <= 3
 
+    # Previous pivots as coordinate arrays with their inverse scale `|pⱼ - c|² + ρ²`
+    # (leaf center `c`, leaf radius `ρ`), which bounds every scaled squared distance
+    # of a leaf candidate by 2 and keeps it away from 0 for pivots inside the leaf.
+    c = center(pivstrat.pivoting.tree, node)
+    radius2 = zero(T)
+    @inbounds for i in 1:n
+        radius2 = max(radius2, sum(abs2, pos[nodeidcs[i]] - c))
+    end
+    buf = pivstrat.pivotbuffer
+    m = length(buf) ÷ 4
+    hscale = typemax(T)
+    @inbounds for j in 1:nprev
+        pj = pos[pivstrat.usedidcs[j]]
+        buf[j], buf[m + j], buf[2m + j] = pj[1], pj[2], pj[3]
+        d2 = sum(abs2, pj - c) + radius2
+        buf[3m + j] = iszero(d2) ? one(T) : inv(d2)
+        iszero(d2) || (hscale = min(hscale, d2))
+    end
+    hscale = nprev == 0 || hscale == typemax(T) ? one(T) : inv(hscale)
+    rscale = sum(abs2, c - pivstrat.refcentroid)
+    iszero(rscale) && (rscale = one(T))
+    p = pivstrat.pivoting.distanceexponent
+
     best = 0
-    bestscore = zero(eltype(pivstrat.w))
+    bestscore = zero(T)
     @inbounds for i in 1:n
         idx = nodeidcs[i]
-        _used_index(pivstrat, idx, npivot - 1) && continue
+        _leafused(pivstrat, idx, nlocal) && continue
         _accepts_index(fs, pivstrat, idx, dir) || continue
         if balance
             key = _edge_key(fs, idx)
             (key == key1 || key == key2 || key == key3) || continue
         end
-        score = _leaf_score(pivstrat, i, npivot)
+        x = pos[idx]
+        attraction = rscale / sum(abs2, x - pivstrat.refcentroid)
+        score = if npivot == 1
+            attraction
+        else
+            x1, x2, x3 = x[1], x[2], x[3]
+            hmin = typemax(T)
+            lejaprod = one(T)
+            @fastmath @simd for j in 1:nprev
+                d2 = (buf[j] - x1)^2 + (buf[m + j] - x2)^2 + (buf[2m + j] - x3)^2
+                hmin = min(hmin, d2)
+                lejaprod *= d2 * buf[3m + j]
+            end
+            lejaprod^2 * _ipow(hmin * hscale * _ipow(attraction, p), nprev)
+        end
         if iszero(best) || score > bestscore
             best = i
             bestscore = score
@@ -403,10 +582,9 @@ function (pivstrat::TreeMimicryPivotingFunctor)(npivot::Int)
     tree = pivstrat.pivoting.tree
     direction = _initial_direction(fs, pivstrat, npivot - 1)
     _reset_phase!(fs, direction)
+    _update_farscores!(pivstrat, npivot)
     while true
-        target = _findcluster(
-            pivstrat, view(pivstrat.farfield, 1:(pivstrat.nactive)), npivot, direction
-        )
+        target = _findcluster_far(pivstrat, npivot, direction)
         if iszero(target)
             newdir, ok = _advance_direction(fs, pivstrat, npivot - 1, direction)
             ok || return _exhausted_pivot(fs)
@@ -415,7 +593,7 @@ function (pivstrat::TreeMimicryPivotingFunctor)(npivot::Int)
             continue
         end
         nodeidcs = values(tree, target)
-        leafidx = _best_leaf_index(pivstrat, nodeidcs, npivot, direction)
+        leafidx = _best_leaf_index(pivstrat, target, nodeidcs, npivot, direction)
         if !iszero(leafidx)
             pivstrat.usednodes[npivot] = target
             pivstrat.usedidcs[npivot] = nodeidcs[leafidx]
@@ -436,3 +614,74 @@ function update_refcentroid!(
     functor.refcentroid = _centroid(functor.pivoting.refpos, refidcs)
     return functor
 end
+
+"""
+    stratifiedweights(functor::TreeMimicryPivotingFunctor, npivots::Int;
+        shellratio=2^(1/4)) -> Vector
+
+Weights of the first `npivots` pivots selected by `functor` (a functor of
+[`TreeMimicryPivoting`](@ref)) for [`WeightedFNormEstimator`](@ref): the number of
+far-field indices each pivot stands for.
+
+The far-field clusters are sorted into shells by the distance `d` of their centre from
+the reference centroid, shell `floor(log(d / d0) / log(shellratio))` with the smallest
+such distance `d0`. Shell `i` holds `N_i` indices that may become pivots (all values of
+its clusters, without those the filter excludes) and `q_i` pivots, those selected from
+its clusters. Shells without pivots are merged into the next nearer shell with pivots,
+the nearest ones into the first shell with pivots. Every pivot of shell `i` gets the
+weight `N_i / q_i`.
+
+Within a shell, the weighted sum of the squared column norms of the pivots is the
+number of indices times their mean squared column norm, so it lies between the smallest
+and the largest squared column norm of the shell times `N_i`. If every eligible index is
+a pivot, all weights are one and the weighted sum is the exact squared Frobenius norm.
+"""
+function stratifiedweights(
+    functor::TreeMimicryPivotingFunctor{D,T}, npivots::Int; shellratio=2^(1 / 4)
+) where {D,T}
+    weights = ones(T, npivots)
+    nactive = functor.nactive
+    (npivots == 0 || nactive == 0) && return weights
+    tree = functor.pivoting.tree
+    fs = functor.filterstate
+    d0² = T(Inf)
+    @inbounds for i in 1:nactive
+        d0² = min(d0², sum(abs2, center(tree, functor.farfield[i]) - functor.refcentroid))
+    end
+    d0² > 0 || return weights
+    all(k -> functor.usedfar[k] > 0, 1:npivots) || return weights
+    twologratio = 2 * log(T(shellratio))     # shell of a squared distance
+    nshells = 0
+    @inbounds for i in 1:nactive
+        d² = sum(abs2, center(tree, functor.farfield[i]) - functor.refcentroid)
+        shell = floor(Int, log(d² / d0²) / twologratio) + 1
+        functor.farshell[i] = shell
+        nshells = max(nshells, shell)
+    end
+    counts, pivots = functor.shellcount, functor.shellpivots
+    length(counts) < nshells && (resize!(counts, nshells); resize!(pivots, nshells))
+    fill!(view(counts, 1:nshells), zero(T))
+    fill!(view(pivots, 1:nshells), 0)
+    @inbounds for i in 1:nactive
+        counts[functor.farshell[i]] += _eligiblecount(fs, functor, functor.farfield[i])
+    end
+    @inbounds for k in 1:npivots
+        pivots[functor.farshell[functor.usedfar[k]]] += 1
+    end
+    # Merge shells without pivots into the next nearer shell with pivots.
+    target = findfirst(>(0), view(pivots, 1:nshells))
+    @inbounds for shell in 1:nshells
+        if pivots[shell] > 0
+            target = shell
+        elseif shell != target
+            counts[target] += counts[shell]
+            counts[shell] = zero(T)
+        end
+    end
+    @inbounds for k in 1:npivots
+        shell = functor.farshell[functor.usedfar[k]]
+        weights[k] = counts[shell] / pivots[shell]
+    end
+    return weights
+end
+

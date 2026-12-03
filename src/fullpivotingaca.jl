@@ -14,8 +14,8 @@ available up front, e.g. as the CPU reference for the batched GPU kernel in the
 
   - `pivoting::PivType`: strategy selecting row and column of each pivot, a
     [`FullPivStrat`](@ref) such as [`FullPivoting`](@ref)
-  - `convergence::ConvCritType`: convergence criterion, e.g. [`FNormEstimator`](@ref),
-    [`GeoFNormEstimator`](@ref) or [`LeaveOneOutEstimator`](@ref)
+  - `convergence::ConvCritType`: convergence criterion, e.g. [`FNormEstimator`](@ref)
+    or [`LeaveOneOutEstimator`](@ref)
 """
 struct FullPivotingACA{PivType,ConvCritType}
     pivoting::PivType
@@ -57,7 +57,8 @@ function reset!(
 end
 
 """
-    (aca::FullPivotingACA)(A, maxrank=min(size(A)...); sampled=false, rowidcs, colidcs)
+    (aca::FullPivotingACA)(A, maxrank=min(size(A)...); sampled=false, rowidcs, colidcs,
+        colweights=nothing)
 
 Compute a fully pivoted ACA of the dense matrix `A`, in place.
 
@@ -67,9 +68,8 @@ sampled column count. This estimates the full block's relative Frobenius error
 assuming representative remaining residual entries and a far field much larger
 than the sample. Pivot rows cancel because all rows are sampled.
 The default `sampled=false` uses the ordinary relative Frobenius criterion.
-With [`GeoFNormEstimator`](@ref), `norm(original)` is replaced by its
-distance-weighted reference norm; `rowidcs` and `colidcs` locate the block's rows and
-columns in the criterion's positions, as for the partial [`ACA`](@ref).
+With [`WeightedFNormEstimator`](@ref), `norm(original)` is replaced by its
+column-weighted reference norm with the weights `colweights`.
 With [`LeaveOneOutEstimator`](@ref), the rank accepted by its inner estimator is only a
 first candidate, checked and extended by the leave-one-out estimate.
 
@@ -80,8 +80,11 @@ first candidate, checked and extended by the leave-one-out estimate.
   - `maxrank::Int`: hard cap on the number of pivots.
   - `sampled::Bool`: rescale the residual of representative column samples.
   - `rowidcs`, `colidcs`: indices of the rows and columns of `A`, passed to the
-    convergence criterion (default `1:size(A, 1)`, `1:size(A, 2)`); `FNormEstimator`
-    ignores them.
+    convergence criterion (default `1:size(A, 1)`, `1:size(A, 2)`); the criteria
+    defined here ignore them.
+  - `colweights`: number of columns of the full block each column of `A` stands for,
+    used by [`WeightedFNormEstimator`](@ref) and ignored by the other criteria
+    (default `nothing`: equal weights).
 
 # Returns
 
@@ -100,9 +103,12 @@ function (aca::FullPivotingACA{P,C})(
     sampled::Bool=false,
     rowidcs::AbstractVector{Int}=1:size(A, 1),
     colidcs::AbstractVector{Int}=1:size(A, 2),
+    colweights=nothing,
 ) where {P<:FullPivStrat,C<:ConvCrit}
     compressor = aca(A, size(A, 1), size(A, 2), maxrank)
-    rank, rowpivots, colpivots = compressor(A, maxrank; sampled, rowidcs, colidcs)
+    rank, rowpivots, colpivots = compressor(
+        A, maxrank; sampled, rowidcs, colidcs, colweights
+    )
     return rank, collect(rowpivots), collect(colpivots)
 end
 
@@ -112,11 +118,13 @@ function (aca::FullPivotingACA{P,C})(
     sampled::Bool=false,
     rowidcs::AbstractVector{Int}=1:size(A, 1),
     colidcs::AbstractVector{Int}=1:size(A, 2),
+    colweights=nothing,
 ) where {T,P<:FullPivStratFunctor,C<:ConvCritFunctor}
     m, n = size(A)
     length(rowidcs) == m && length(colidcs) == n ||
         throw(DimensionMismatch("rowidcs and colidcs must match the size of A"))
     reset!(aca, rowidcs, colidcs)
+    isnothing(colweights) || setcolumnweights!(aca.convergence, colweights)
     normF!(aca.convergence, A)
 
     npivot = 0

@@ -3,7 +3,7 @@
 
 Leave-one-out stopping criterion for the fully pivoted ACA of a block of sampled
 columns, `FullPivotingACA(FullPivoting(), LeaveOneOutEstimator(estimator))` with
-`estimator` a [`FNormEstimator`](@ref) or [`GeoFNormEstimator`](@ref).
+`estimator` a [`FNormEstimator`](@ref) or [`WeightedFNormEstimator`](@ref).
 
 The inner `estimator` proposes a first rank with its usual rule (use `sampled=true`)
 and provides the reference norm. From there on a rank is accepted only if the
@@ -14,7 +14,9 @@ leave-one-out estimate
 holds, otherwise the ACA continues by one pivot. `E` is the residual of interpolating
 all sampled columns from the pivot rows by least squares and `h_j` the leverage of
 column `j`; `E[:, j] / (1 - h_j)` is the error of column `j` when the interpolation is
-fitted without it. This stands in for the error on unsampled columns.
+fitted without it. This stands in for the error on unsampled columns. With
+[`WeightedFNormEstimator`](@ref) every term of the sum carries the weight of its column,
+as the reference norm does.
 
 Everything is computed from the overwritten block: its pivot rows span the original
 pivot rows and its trailing Schur complement is the ACA residual `R`, so that
@@ -86,6 +88,10 @@ tolerance(cc::LeaveOneOutEstimatorFunctor) = tolerance(cc.estimator)
 normF!(convcrit::LeaveOneOutEstimatorFunctor, A::AbstractMatrix) =
     normF!(convcrit.estimator, A)
 
+usescolumnweights(cc::LeaveOneOutEstimator) = usescolumnweights(cc.estimator)
+setcolumnweights!(convcrit::LeaveOneOutEstimatorFunctor, weights) =
+    setcolumnweights!(convcrit.estimator, weights)
+
 # Before the inner estimator accepts a rank, follow it; then check the leave-one-out
 # estimate at that rank and, as the ACA continues, at every further rank. E, Q and h
 # follow the ACA's row and column swaps of step `npivot`.
@@ -102,17 +108,21 @@ function (convcrit::LeaveOneOutEstimatorFunctor)(
     Q = view(convcrit.Q, 1:n, :)
     h = view(convcrit.h, 1:n)
     if iszero(convcrit.checkedrank)
+        # The inner estimator follows the column swap of its weights itself.
         npivot, conv = convcrit.estimator(A, norm², npivot, nextrow, nextcolumn; sampled)
         conv && return npivot, conv
+        w = _looweights(convcrit.estimator)
         for l in 1:npivot
             _pivotrowdirection!(Q, convcrit.Rq, A, l)
         end
-        η² = _initleaveoneout!(E, view(convcrit.Z, 1:m, :), h, A, Q, npivot)
+        η² = _initleaveoneout!(E, view(convcrit.Z, 1:m, :), h, A, Q, npivot, w)
         convcrit.zrank = npivot
     else
+        _followcolumnswap!(convcrit.estimator, npivot, nextcolumn)
+        w = _looweights(convcrit.estimator)
         _followswaps!(E, Q, h, npivot, nextrow, nextcolumn)
         _pivotrowdirection!(Q, convcrit.Rq, A, npivot)
-        η² = _updateleaveoneout!(E, h, view(convcrit.x, 1:m), Q, npivot)
+        η² = _updateleaveoneout!(E, h, view(convcrit.x, 1:m), Q, npivot, w)
     end
     convcrit.checkedrank = npivot
     estimator = convcrit.estimator
@@ -167,9 +177,13 @@ function _pivotrowdirection!(Q::AbstractMatrix{T}, Rq, A, l) where {T}
     return nothing
 end
 
+# Weight of column j in the leave-one-out sum; `nothing` for equal weights.
+@inline _looweight(::Nothing, j) = true
+@inline _looweight(w::AbstractVector, j) = @inbounds w[j]
+
 # First check at rank k: Z = R Q, E = R (I - Q Q^H) = [0; [0 T] - Z Q^H] with the trailing
-# block T of A, leverages h; returns the leave-one-out estimate.
-function _initleaveoneout!(E::AbstractMatrix{T}, Z, h, A, Q, k) where {T}
+# block T of A, leverages h; returns the leave-one-out estimate with column weights w.
+function _initleaveoneout!(E::AbstractMatrix{T}, Z, h, A, Q, k, w=nothing) where {T}
     m, n = size(A)
     rows = (k + 1):m
     Zk = view(Z, rows, 1:k)
@@ -187,14 +201,14 @@ function _initleaveoneout!(E::AbstractMatrix{T}, Z, h, A, Q, k) where {T}
         @simd for i in rows
             c += abs2(E[i, j])
         end
-        η² += c / max(1 - h[j], 1e-12)^2
+        η² += _looweight(w, j) * c / max(1 - h[j], 1e-12)^2
     end
     return η²
 end
 
 # New direction v = Q[:, k] at rank k: E -= (E v) v^H, h += |v|^2 and the leave-one-out
 # estimate in one pass. Rows before k are pivot rows, where E vanishes.
-function _updateleaveoneout!(E::AbstractMatrix{T}, h, x, Q, k) where {T}
+function _updateleaveoneout!(E::AbstractMatrix{T}, h, x, Q, k, w=nothing) where {T}
     m, n = size(E)
     rows = k:m
     v = view(Q, :, k)
@@ -219,7 +233,7 @@ function _updateleaveoneout!(E::AbstractMatrix{T}, h, x, Q, k) where {T}
                 E[i, j] = e
                 c += abs2(e)
             end
-            η² += c / max(1 - hj, 1e-12)^2
+            η² += _looweight(w, j) * c / max(1 - hj, 1e-12)^2
         end
     end
     return η²

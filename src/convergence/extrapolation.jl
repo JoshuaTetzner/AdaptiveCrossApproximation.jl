@@ -6,8 +6,7 @@ Combines norm estimation with quadratic extrapolation to predict convergence.
 
 # Fields
 
-  - `estimator::E`: Underlying norm estimator, [`FNormEstimator`](@ref) or
-    [`GeoFNormEstimator`](@ref)
+  - `estimator::E`: Underlying norm estimator, e.g. [`FNormEstimator`](@ref)
 """
 struct FNormExtrapolator{F,E<:AbstractFNormEstimator} <: ConvCrit
     estimator::E

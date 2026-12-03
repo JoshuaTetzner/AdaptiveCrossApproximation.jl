@@ -1,5 +1,9 @@
 using ProgressMeter: Progress, update!
 
+# Accumulated wall time (s) of all `assemble_blocks` calls below, i.e. of every matrix
+# entry evaluated on the GPU. Reset by the caller (`GPU_ASSEMBLY_TIME[] = 0.0`).
+const GPU_ASSEMBLY_TIME = Ref(0.0)
+
 # Single GPU near-interaction/coupling-matrix entry point: fills every
 # preallocated `blocks[i]` in one batched pass via BEAST's
 # `gpu_batched_blockassemble!` (integrate + project directly into dense
@@ -24,6 +28,7 @@ function AdaptiveCrossApproximation.assemble_blocks(
     t_assemble = @elapsed bext.gpu_batched_blockassemble!(
         blocks, matrix.functors, rowidcs, colidcs
     )
+    GPU_ASSEMBLY_TIME[] += t_assemble
     timing && println(
         "[assemble_blocks] gpu_batched_blockassemble! total: ",
         "$(round(t_assemble; digits=4))s",

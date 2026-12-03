@@ -124,9 +124,8 @@ function _fullpivot_aca_block_kernel!(
         colpivots[j, bi] = j
     end
 
-    # TODO(GPU): evaluate the d^3 reference-norm correction of
-    # GeoFNormEstimator: check stopping-rank accuracy and the
-    # cost of weighted reductions/metadata transfers before adding it here.
+    # TODO(GPU): the column weights of WeightedFNormEstimator (reference norm and
+    # leave-one-out sum) are not supported here yet.
     local_s = zero(R)
     total = m * n
     for p in (tid - Int32(1)):nt:(total - Int32(1))

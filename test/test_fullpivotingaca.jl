@@ -84,15 +84,13 @@ end
             # sizes exactly like the one-shot call, without allocating per block.
             Random.seed!(13)
             maxrows, maxcols = 40, 25
-            refpos = [@SVector rand(3) for _ in 1:maxrows]
-            pos = [SVector(4.0, 0.0, 0.0) + @SVector(rand(3)) for _ in 1:maxcols]
             blocks = map(((40, 25), (20, 25), (35, 12), (10, 8))) do (m, n)
                 σ = exp10.(-range(0, 6; length=min(m, n)))
                 X = Matrix(qr(randn(T, m, min(m, n))).Q)
                 Y = Matrix(qr(randn(T, n, min(m, n))).Q)
                 return X * Diagonal(σ) * Y', randperm(maxrows)[1:m], randperm(maxcols)[1:n]
             end
-            for criterion in (FNormEstimator(1e-3), GeoFNormEstimator(1e-3, refpos, pos))
+            for criterion in (FNormEstimator(1e-3), WeightedFNormEstimator(1e-3))
                 oneshot = FullPivotingACA(FullPivoting(), criterion)
                 compressor = oneshot(zeros(T, maxrows, maxcols), maxrows, maxcols, maxcols)
                 for (A, rowidcs, colidcs) in blocks, sampled in (false, true)

@@ -9,8 +9,7 @@ tolerance. Stopping requires two consecutive pivots that satisfy the criterion.
 
 # Fields
 
-  - `estimator::E`: Underlying norm estimator, [`FNormEstimator`](@ref) or
-    [`GeoFNormEstimator`](@ref)
+  - `estimator::E`: Underlying norm estimator, e.g. [`FNormEstimator`](@ref)
 
 # See also
 

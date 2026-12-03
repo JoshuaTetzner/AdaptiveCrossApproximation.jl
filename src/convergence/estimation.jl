@@ -10,7 +10,7 @@ norm), vector arguments follow the IACA path (moving-average norm).
 
   - `tol::F`: Relative tolerance threshold
 """
-# Supertypes of FNormEstimator and GeoFNormEstimator, which differ only in how the
+# Supertypes of FNormEstimator and WeightedFNormEstimator, which differ only in how the
 # reference norm `normUV` is accumulated; the stopping decisions are shared.
 abstract type AbstractFNormEstimator <: ConvCrit end
 abstract type AbstractFNormEstimatorFunctor <: ConvCritFunctor end

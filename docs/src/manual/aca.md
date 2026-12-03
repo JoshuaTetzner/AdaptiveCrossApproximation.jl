@@ -178,26 +178,23 @@ This assumes a far field much larger than the sample and representative remainin
 residual entries. It requires no full far-field column count. NCA's batched
 bottom-up compressor enables this mode on both CPU and GPU.
 
-For a geometry-selected column sample, [`GeoFNormEstimator`](@ref)
-replaces the block's own norm by a distance-weighted reference norm. It holds the
-positions of the row and column basis functions; the call passes the block's row
-and column indices into them:
+For a geometry-selected column sample, [`WeightedFNormEstimator`](@ref) weights
+every sampled column by the number of columns of the full block it stands for. With
+the stratified weights of [`stratifiedweights`](@ref), computed from the functor of
+[`TreeMimicryPivoting`](@ref) that selected the columns, the far-field clusters are
+sorted into distance shells around the reference centroid and every pivot of a shell
+stands for its share of the shell's indices:
 
 ```julia
-# testpos: positions of the rows' basis functions, trialpos: of the columns'.
-weighted = FullPivotingACA(FullPivoting(), GeoFNormEstimator(1e-3, testpos, trialpos))
-rank, rows, columns = weighted(
-    copy(sampled_block), maxrank; sampled=true, rowidcs, colidcs
-)
+weighted = FullPivotingACA(FullPivoting(), LeaveOneOutEstimator(WeightedFNormEstimator(1e-3)))
+colweights = stratifiedweights(functor, length(pivots))
+rank, rows, columns = weighted(copy(sampled_block), maxrank; sampled=true, colweights)
 ```
 
-Column `j` is weighted by `d_j^3`, its cubed distance from the centroid of
-`testpos[rowidcs]`, and the reference is
-`sqrt(s * sum(d_j^3 * norm(column_j)^2) / sum(d_j^3))`, computed once from the
-original columns. The correction is empirical and applies to the reference, not to
-the residual. The same criterion weights the accumulated reference norm of the
-partial `ACA`, and of `IACA` when wrapped in `FNormExtrapolator` or
-`PhaseExtrapolator`.
+The reference is `sqrt(sum(w_j * norm(column_j)^2))`, computed once from the original
+columns, and the leave-one-out estimate weights the error of column `j` by the same
+`w_j`. If every column is sampled, all weights are one and the reference is the
+block's own Frobenius norm. The weights enter only the criterion, not the basis.
 **GPU caution:** the criterion is not yet wired into the CUDA callable.
 Its effect on accuracy, weighted reductions, memory transfers and runtime must
 be checked before enabling the correction in the GPU path.

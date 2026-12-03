@@ -70,6 +70,9 @@ struct NoFilterState <: PivotingFilterState end
 @inline _initial_direction(::PivotingFilterState, ::PivStratFunctor, ::Int) = _nodirection()
 @inline _advance_direction(::PivotingFilterState, ::PivStratFunctor, ::Int, ::Int32) =
     (_nodirection(), false)
+# Number of indices of the far-field node `node` that may become pivots.
+@inline _eligiblecount(::PivotingFilterState, functor::PivStratFunctor, node::Int) =
+    length(values(functor.pivoting.tree, node))
 
 """
     _filterstate(filter::PivotingFilter, convcrit) -> PivotingFilterState

@@ -41,8 +41,9 @@ boundary integral operators and other kernel-based matrices. Key features:
 **Convergence criteria:**
 
   - [`FNormEstimator`](@ref): Frobenius norm-based stopping (ACA and IACA paths)
-  - [`GeoFNormEstimator`](@ref): Distance-weighted reference norm for geometrically
-    sampled columns (ACA, fully pivoted ACA, IACA via the extrapolators)
+  - [`WeightedFNormEstimator`](@ref): Column-weighted reference norm and leave-one-out
+    estimate, e.g. with the stratified weights of [`stratifiedweights`](@ref) (fully
+    pivoted ACA)
   - [`FNormExtrapolator`](@ref): Extrapolation-enhanced convergence detection
   - [`PhaseExtrapolator`](@ref): Multi-phase extrapolation for geometric pivoting
   - [`RandomSampling`](@ref): Random sampling-based convergence
@@ -103,7 +104,7 @@ include("pivoting/treemimicrypivoting.jl")
 include("pivoting/filters/orientations.jl")
 
 include("convergence/estimation.jl")
-include("convergence/geoestimation.jl")
+include("convergence/weightedestimation.jl")
 include("convergence/extrapolation.jl")
 include("convergence/phaseextrapolation.jl")
 include("convergence/randomsampling.jl")
@@ -313,10 +314,10 @@ export aca
 export ACAᵀ
 export IACA
 export FullPivotingACA
-export FNormEstimator, GeoFNormEstimator
+export FNormEstimator, WeightedFNormEstimator
 export FNormExtrapolator, PhaseExtrapolator, LeaveOneOutEstimator
 export MaximumValue, FullPivoting, Leja2, FillDistance
-export MimicryPivoting, TreeMimicryPivoting
+export MimicryPivoting, TreeMimicryPivoting, stratifiedweights
 export PivotingFilter, NoFilter, AdaptiveEFIEFilter, EFIEFilter, MFIEFilter
 Base.@deprecate_binding EFIEDirectionalFilter AdaptiveEFIEFilter
 export reset!
